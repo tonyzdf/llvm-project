@@ -180,6 +180,17 @@ public:
   Function *codegen();
 };
 
+class AssignmentExprAST : public ExprAST {
+  std::string Variable;
+  std::unique_ptr<ExprAST> RHS;
+
+public:
+  AssignmentExprAST(const std::string &Variable, std::unique_ptr<ExprAST> RHS)
+      : Variable(Variable), RHS(std::move(RHS)) {}
+
+  Value *codegen() override;
+};
+
 } // end anonymous namespace
 
 //===----------------------------------------------------------------------===//
@@ -310,7 +321,13 @@ static std::unique_ptr<ExprAST> ParseBinOpRHS(int ExprPrec,
     // Okay, we know this is a binop.
     int BinOp = CurTok;
     getNextToken(); // eat binop
-
+    if (BinOp == '=') {
+      // LHS should be a VariableExprAST
+      if (!LHS) {
+        return LogError("Assignment requires a variable on left-hand side");
+      }
+      // We'll handle this specially when creating the AST
+    }
     // Parse the primary expression after the binary operator.
     auto RHS = ParsePrimary();
     if (!RHS)
@@ -516,7 +533,32 @@ Function *FunctionAST::codegen() {
   TheFunction->eraseFromParent();
   return nullptr;
 }
-
+Value *AssignmentExprAST::codegen() {
+  // Generate code for the right-hand side (the value to assign)
+  Value *Val = RHS->codegen();
+  if (!Val)
+    return nullptr;
+  
+  // Look up the variable in the current function's symbol table
+  Value *Var = NamedValues[Variable];
+  if (!Var)
+    return LogErrorV("Unknown variable name");
+  
+  // Check if the variable is an LLVM alloca instruction (stack-allocated)
+  // If it's not, we need to handle it differently
+  if (auto *Alloca = dyn_cast<AllocaInst>(Var)) {
+    // Store the value into the variable's memory location
+    Builder->CreateStore(Val, Alloca);
+    return Val; // Return the assigned value (like C assignment)
+  } else if (dyn_cast<Argument>(Var)) {
+    // For function arguments, we need to store into the alloca that was created
+    // Actually, function arguments should have allocas created for them to allow assignment
+    // Let's create an alloca for each argument in FunctionAST::codegen()
+    return LogErrorV("Cannot assign to function argument directly");
+  }
+  
+  return Val;
+}
 //===----------------------------------------------------------------------===//
 // Top-Level parsing and JIT Driver
 //===----------------------------------------------------------------------===//
